@@ -1,0 +1,77 @@
+
+name: Build Overleaf CEP Docker Images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: overleaf-docker-ext-ce-psa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and publish Docker images
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout ext-ce-psa
+        uses: actions/checkout@v4
+        with:
+          ref: ext-ce-psa
+
+      - name: Configure image names
+        id: vars
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          SHA="$(git rev-parse --short=12 HEAD)"
+
+          echo "base=ghcr.io/${OWNER}/overleaf-base" >> "$GITHUB_OUTPUT"
+          echo "app=ghcr.io/${OWNER}/overleaf" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Recover previous images for caching
+      - name: Pull previous images for cache
+        run: |
+          docker pull ${{ steps.vars.outputs.base }}:ext-ce-psa || true
+          docker pull ${{ steps.vars.outputs.app }}:ext-ce-psa || true
+
+      # Build base image
+      - name: Build Overleaf base
+        run: |
+          make -C server-ce build-base \
+            OVERLEAF_BASE_TAG=${{ steps.vars.outputs.base }}:${{ steps.vars.outputs.sha }} \
+            OVERLEAF_BASE_BRANCH=${{ steps.vars.outputs.base }}:ext-ce-psa \
+            OVERLEAF_BASE_LATEST=${{ steps.vars.outputs.base }}:ext-ce-psa
+
+      # Build community image
+      - name: Build Overleaf community
+        run: |
+          make -C server-ce build-community \
+            OVERLEAF_BASE_TAG=${{ steps.vars.outputs.base }}:${{ steps.vars.outputs.sha }} \
+            OVERLEAF_TAG=${{ steps.vars.outputs.app }}:${{ steps.vars.outputs.sha }} \
+            OVERLEAF_BRANCH=${{ steps.vars.outputs.app }}:ext-ce-psa \
+            OVERLEAF_LATEST=${{ steps.vars.outputs.app }}:ext-ce-psa
+
+      # Publish both images
+      - name: Push Docker images to GHCR
+        run: |
+          make -C server-ce push \
+            OVERLEAF_BASE_TAG=${{ steps.vars.outputs.base }}:${{ steps.vars.outputs.sha }} \
+            OVERLEAF_BASE_BRANCH=${{ steps.vars.outputs.base }}:ext-ce-psa \
+            OVERLEAF_TAG=${{ steps.vars.outputs.app }}:${{ steps.vars.outputs.sha }} \
+            OVERLEAF_BRANCH=${{ steps.vars.outputs.app }}:ext-ce-psa
